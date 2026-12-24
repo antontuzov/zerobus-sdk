@@ -88,8 +88,8 @@ public abstract class StreamAuth
     /// <param name="idpTokenSupplier">
     /// Returns an identity-provider token. It must be thread-safe. The SDK calls
     /// it on native threads and cannot interrupt it. Set an IdP request timeout;
-    /// do not wait on SDK calls that need the token being supplied. Do not call the stream it authenticates:
-    /// a recreate or close of that stream can wait for this call to return (deadlock). On refresh
+    /// do not wait on SDK calls that need the token being supplied. The rules for calling the
+    /// stream it authenticates are the same as for <see cref="IHeadersProvider"/>. On refresh
     /// failure, the SDK uses a still-valid cached token when available. Otherwise
     /// the error reaches create or recovery, which may retry it. An exception is
     /// retryable unless it is a <see cref="ZerobusException"/> with
@@ -116,8 +116,8 @@ public abstract class StreamAuth
     /// <param name="idpTokenSupplier">
     /// Returns an identity-provider token. It must be thread-safe. The SDK calls
     /// it on native threads and cannot interrupt it. Set an IdP request timeout;
-    /// do not wait on SDK calls that need the token being supplied. Do not call the stream it authenticates:
-    /// a recreate or close of that stream can wait for this call to return (deadlock). On refresh
+    /// do not wait on SDK calls that need the token being supplied. The rules for calling the
+    /// stream it authenticates are the same as for <see cref="IHeadersProvider"/>. On refresh
     /// failure, the SDK uses a still-valid cached token when available. Otherwise
     /// the error reaches create or recovery, which may retry it. An exception is
     /// retryable unless it is a <see cref="ZerobusException"/> with
