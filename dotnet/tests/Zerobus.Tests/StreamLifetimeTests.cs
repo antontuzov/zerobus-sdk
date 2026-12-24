@@ -13,7 +13,7 @@ public class StreamLifetimeTests
     private static readonly IntPtr FakeHandle = new(42);
 
     [Test]
-    public async Task CloseAndDispose_ReportNativeFailureAndFreeOnce(
+    public async Task CloseReportsFailure_ButDisposeOnlyLogsAndFrees(
         [Values("Close", "CloseAsync", "Dispose", "DisposeAsync")] string method,
         [Values] bool failure)
     {
@@ -21,12 +21,14 @@ public class StreamLifetimeTests
         var frees = 0;
         var syncCloses = 0;
         var asyncCloses = 0;
+        var nativeCloseCalls = 0;
         CResult Result(IntPtr ptr, bool async)
         {
             Assert.That(ptr, Is.EqualTo(FakeHandle));
             if (async) asyncCloses++; else syncCloses++;
             closed = true;
-            return new CResult { Success = !failure, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
+            nativeCloseCalls++;
+            return new CResult { Success = !failure || nativeCloseCalls > 1, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
         }
         bool IsClosed(IntPtr ptr)
         {
@@ -59,7 +61,7 @@ public class StreamLifetimeTests
 
         try
         {
-            if (failure)
+            if (failure && !method.StartsWith("Dispose"))
             {
                 var error = Assert.ThrowsAsync<ZerobusException>(async () => await Invoke());
                 Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
@@ -74,7 +76,8 @@ public class StreamLifetimeTests
             await stream.DisposeAsync();
             stream.Dispose();
             Assert.That(frees, Is.EqualTo(1));
-            Assert.That(syncCloses + asyncCloses, Is.EqualTo(1));
+            var expectedCloseCalls = failure && !method.StartsWith("Dispose") ? 2 : 1;
+            Assert.That(syncCloses + asyncCloses, Is.EqualTo(expectedCloseCalls));
         }
         finally
         {
@@ -84,7 +87,7 @@ public class StreamLifetimeTests
     }
 
     [Test]
-    public async Task AlreadyClosed_SkipsNativeClose(
+    public async Task AlreadyClosed_FirstCloseOrDisposeRunsNativeClose(
         [Values("Close", "CloseAsync", "Dispose", "DisposeAsync")] string method)
     {
         var closes = 0;
@@ -109,7 +112,7 @@ public class StreamLifetimeTests
                 default: await stream.DisposeAsync(); break;
             }
             await stream.DisposeAsync();
-            Assert.That(closes, Is.Zero);
+            Assert.That(closes, Is.EqualTo(1));
             Assert.That(frees, Is.EqualTo(1));
         }
         finally
@@ -193,7 +196,7 @@ public class StreamLifetimeTests
             Assert.That(LifetimeOf(emptyStream).DetachForRecreate(() => replacement), Is.SameAs(replacement));
             Assert.That(factories, Is.EqualTo(3));
             Assert.That(frees, Is.EqualTo(2));
-            Assert.That(closes, Is.Zero);
+            Assert.That(closes, Is.EqualTo(1));
         }
         finally
         {
@@ -217,7 +220,7 @@ public class StreamLifetimeTests
         Assert.That(frees, Is.Zero);
 
         gate.SetException(new ZerobusException("close failed", isRetryable: false));
-        Assert.ThrowsAsync<ZerobusException>(async () => await dispose);
+        Assert.DoesNotThrowAsync(async () => await dispose);
         Assert.That(frees, Is.EqualTo(1));
     }
 

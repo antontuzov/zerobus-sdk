@@ -56,7 +56,7 @@
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
-- While `CloseAsync` runs, other calls on the stream wait until the close ends:
+- While `CloseAsync` runs, calls other than ingests on the stream wait until the close ends:
   sync calls (`IsClosed()` included) block and async calls complete after it.
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
@@ -64,6 +64,13 @@
   `FlushAsync` waits for earlier async calls, so a flush queued behind a
   slow earlier call can time out sooner. Migration: raise `FlushTimeout` if an
   async flush queues behind slow async calls.
+- On JSON, protobuf and Avro streams, new ingests fail immediately with a
+  non-retryable `InvalidState` error while close is in progress. Other operations
+  wait for close to finish. Stop writers before closing. Call `Close()` or
+  `CloseAsync()` to observe delivery errors.
+  `Dispose()` and `DisposeAsync()` log unobserved close failures through the factory
+  set by `SetLoggerFactory` (category `Databricks.Zerobus.Stream`), or to stderr when none is set,
+  and release the stream without throwing those errors.
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Most direct calls keep compiling; method-group conversions and
   calls inside expression trees may not. Migration: recompile, and use a lambda
@@ -75,6 +82,11 @@
 - Building from source now requires Rust 1.89 or newer (was 1.88), because the
   bundled native build enables the FFI's `avro` feature. NuGet consumers are not
   affected. Migration: update the Rust toolchain before running `make build`.
+- On JSON, protobuf and Avro streams, `Close()` and `CloseAsync()` on a stream
+  that failed with unacknowledged records now throw `ZerobusException`; before,
+  they returned without error. Migration: catch the exception and call
+  `GetUnackedRecords()` to recover the records. A later close returns without
+  error.
 
 ### New Features and Improvements
 
@@ -111,8 +123,10 @@
   twice. A create canceled after scheduling disposes any stream delivered later.
   Recreate honors cancellation only before native scheduling, including while it
   waits for the source to close; after that it returns a stream or an exception.
-  Disposal waits for canceled native operations and reports a close failure if
-  all close waits were canceled. Except for `CloseAsync`, passing no token adds
+  Disposal waits for canceled native operations. On JSON, protobuf and Avro
+  streams, it logs any unobserved close failure through the factory set by
+  `SetLoggerFactory`, or to stderr when none is set. Except for
+  `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
@@ -449,6 +463,11 @@
   starts, with a non-retryable `ZerobusException` (`InvalidState`) and the message
   "The stream must be closed before it can be recreated." A concurrent close can no
   longer race the replacement's snapshot of unacknowledged records.
+- On JSON, protobuf and Avro streams, a retry after a close failed before the
+  native close ran always calls the idempotent native close, even if a failed
+  stream already reports closed, so its undelivered records are reported.
+- Fixed a stack overflow for JSON or protobuf batches of 2^28 (268,435,456)
+  records or more in a 64-bit process by checking record counts without multiplying.
 
 ### Documentation
 
