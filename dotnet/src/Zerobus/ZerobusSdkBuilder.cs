@@ -21,7 +21,7 @@ namespace Databricks.Zerobus;
 /// </para>
 /// </remarks>
 /// <example>
-/// OAuth credentials:
+/// OAuth client credentials or federated authentication:
 /// <code>
 /// using var sdk = ZerobusSdk.CreateBuilder()
 ///     .Endpoint(serverEndpoint)
@@ -47,6 +47,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private string? _producerId;
     private bool? _connectionPerStream;
     private bool _disableTls;
+    private bool? _tokenCacheEnabled;
+    private ulong? _tokenRefreshBufferMs;
     private int _consumed;  // 0 = live, 1 = consumed/disposed
 
     internal ZerobusSdkBuilder() { }
@@ -69,11 +71,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Sets the Databricks workspace URL, used for Unity Catalog and OAuth token acquisition.
-    /// Required when using OAuth credentials; optional with a custom headers provider or a
-    /// personal access token.
+    /// Sets the Databricks workspace URL for OAuth client credentials or federated token exchange.
+    /// Custom headers providers and personal access tokens can omit it.
     /// </summary>
-    /// <param name="unityCatalogUrl">The Databricks workspace URL, used for Unity Catalog and OAuth.</param>
+    /// <param name="unityCatalogUrl">The Databricks workspace URL.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="unityCatalogUrl"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown if <paramref name="unityCatalogUrl"/> contains a NUL character.</exception>
@@ -183,6 +184,37 @@ public sealed class ZerobusSdkBuilder : IDisposable
         return this;
     }
 
+    /// <summary>Controls the per-SDK token cache for OAuth and federated credentials. Enabled by default.</summary>
+    /// <param name="enabled">
+    /// <see langword="false"/> mints a new token for every stream creation and recovery.
+    /// </param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TokenCacheEnabled(bool enabled)
+    {
+        ThrowIfConsumed();
+        _tokenCacheEnabled = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the proactive refresh window. A cached token is re-minted on the next stream creation
+    /// or recovery once less than the smaller of this window and half its lifetime remains. Has no
+    /// effect when the token cache is disabled. Defaults to five minutes.
+    /// </summary>
+    /// <param name="buffer">A non-negative window. Zero disables proactive refresh. Fractions of a millisecond are dropped.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown for a negative value.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TokenRefreshBuffer(TimeSpan buffer)
+    {
+        ThrowIfConsumed();
+        if (buffer < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(buffer), "Use a non-negative value.");
+        _tokenRefreshBufferMs = NativeInterop.ToMilliseconds(buffer)!.Value;
+        return this;
+    }
+
     /// <summary>
     /// Disables TLS for the gRPC connection. TLS is enabled by default.
     /// Only use this for local development or testing.
@@ -201,7 +233,9 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// Consumes the builder — any further calls will throw <see cref="ObjectDisposedException"/>.
     /// </summary>
     /// <returns>A fully initialised <see cref="ZerobusSdk"/>.</returns>
-    /// <exception cref="ZerobusException">Thrown if the SDK cannot be initialised or the native library ABI is incompatible.</exception>
+    /// <exception cref="ZerobusException">Thrown if the SDK cannot be initialised, the native
+    /// library ABI is incompatible, or a set token-cache option needs an export the loaded
+    /// native library lacks (the message names zerobus-ffi 2.0.0).</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has already been consumed or disposed.</exception>
     public ZerobusSdk Build()
     {
@@ -229,6 +263,31 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderProducerId(builderPtr, _producerId);
             if (_connectionPerStream.HasValue)
                 NativeMethods.SdkBuilderConnectionPerStream(builderPtr, _connectionPerStream.Value);
+            if (_tokenCacheEnabled.HasValue)
+            {
+                // Additive 2.0.0 exports: a library can pass the ABI check and still lack them.
+                try
+                {
+                    NativeMethods.SdkBuilderTokenCacheEnabled(builderPtr, _tokenCacheEnabled.Value);
+                }
+                catch (EntryPointNotFoundException missing)
+                {
+                    throw NativeMethods.RequiresNewerFfi(
+                        "zerobus_sdk_builder_token_cache_enabled", "TokenCacheEnabled", missing);
+                }
+            }
+            if (_tokenRefreshBufferMs.HasValue)
+            {
+                try
+                {
+                    NativeMethods.SdkBuilderTokenRefreshBufferMs(builderPtr, _tokenRefreshBufferMs.Value);
+                }
+                catch (EntryPointNotFoundException missing)
+                {
+                    throw NativeMethods.RequiresNewerFfi(
+                        "zerobus_sdk_builder_token_refresh_buffer_ms", "TokenRefreshBuffer", missing);
+                }
+            }
             if (_disableTls)
                 NativeMethods.SdkBuilderDisableTls(builderPtr);
         }
